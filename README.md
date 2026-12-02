@@ -53,7 +53,7 @@ All parameters are required.
 
 #### Endpoint
 
-    GET /api/simbad/sim-id
+    GET /api/simbad
 
 #### Query parameters
 
@@ -61,13 +61,13 @@ All parameters are required.
 
 | Parameter | Type   | Description                  |
 |-----------|--------|------------------------------|
-| Ident     | string | Non-empty object identifier  |
+| id        | string | Non-empty object identifier  |
 
 The remote query uses a fixed `output.format=ASCII`. Other query parameters are ignored.
 
 #### Example
 
-    http://localhost:3999/api/simbad/sim-id?Ident=M31
+    http://localhost:3999/api/simbad?id=M31
 
 #### Response headers
 

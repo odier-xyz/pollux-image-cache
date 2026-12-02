@@ -316,13 +316,13 @@ app.get('/api/hips2fits', async (req, res) => {
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-app.get('/api/simbad/sim-id', async (req, res) => {
+app.get('/api/simbad', async (req, res) => {
 
     try
     {
         /*------------------------------------------------------------------------------------------------------------*/
 
-        const ident = req.query.Ident;
+        const ident = req.query.id;
 
         if(typeof ident !== 'string'
            ||
