@@ -1,56 +1,103 @@
 # Pollux Image Cache
 
 Pollux Image Cache is a lightweight HTTP service that provides caching for astronomical images
-retrieved from CDS HiPS-to-FITS services.
+retrieved from CDS HiPS2FITS services and object information retrieved from SIMBAD.
 
 It is designed to reduce latency, avoid redundant remote requests, and efficiently serve a
-finite set of sky images (e.g. galaxies) using Redis as a backend cache.
+finite set of sky images and object lookups (e.g. galaxies) using Redis as a backend cache.
 
 ---
 
 ## Features
 
 - Transparent caching using Redis
-- HTTP API for retrieving sky images (JPEG)
+- HTTP API for retrieving sky images (JPEG) and object information (text)
 - Automatic fallback across multiple CDS endpoints
 - Deterministic cache key based on query parameters
-- Designed for finite datasets (no expiration by default)
+- Designed for finite datasets with a one-year cache expiration
 
 ---
 
 ## API
 
-### Endpoint
+### HiPS2FITS
+
+#### Endpoint
 
     GET /api/hips2fits
 
-### Query parameters
+#### Query parameters
+
+All parameters are required.
 
 | Parameter | Type   | Description                  |
-|----------|--------|------------------------------|
-| ra       | float  | Right ascension (degrees)    |
-| dec      | float  | Declination (degrees)        |
-| fov      | float  | Field of view (degrees)      |
-| width    | int    | Image width (pixels)         |
-| height   | int    | Image height (pixels)        |
+|-----------|--------|------------------------------|
+| ra        | float  | Right ascension (degrees)    |
+| dec       | float  | Declination (degrees)        |
+| fov       | float  | Field of view (degrees)      |
+| width     | int    | Image width (pixels)         |
+| height    | int    | Image height (pixels)        |
 
-### Example
+#### Example
 
-http://localhost:3999/api/hips2fits?ra=10.684&dec=41.269&fov=0.5&width=512&height=512
+    http://localhost:3999/api/hips2fits?ra=10.684&dec=41.269&fov=0.5&width=512&height=512
 
-### Response headers
+#### Response headers
 
 - Content-Type: `image/jpeg`
 - X-Cache: `cache` or `cds`
 
 ---
 
+### SIMBAD
+
+#### Endpoint
+
+    GET /api/simbad/sim-id
+
+#### Query parameters
+
+All parameters are required.
+
+| Parameter | Type   | Description                  |
+|-----------|--------|------------------------------|
+| Ident     | string | Non-empty object identifier  |
+
+The remote query uses a fixed `output.format=ASCII`. Other query parameters are ignored.
+
+#### Example
+
+    http://localhost:3999/api/simbad/sim-id?Ident=M31
+
+#### Response headers
+
+- Content-Type: `text/plain; charset=utf-8`
+- X-Cache: `cache` or `cds`
+
+---
+
+### Caching and fallback
+
+Both services cache successful responses in Redis for one year. Cache keys include
+all parameters used to build the remote query. `X-Cache` is `cache` on a cache hit
+or `cds` on a remote fetch.
+
+Each service starts with a randomly selected server, then tries the remaining servers
+if necessary, with a 15-second timeout per server:
+
+- HiPS2FITS: CDS Alasky and Alaskybis
+- SIMBAD: Harvard, IDIA (South Africa) and CDS Strasbourg (temporarily down for maintenance)
+
+Both services return HTTP 400 for invalid parameters and HTTP 502 if all servers fail.
+
+---
+
 ## Architecture
 
-Client → Pollux Image Cache → Redis → CDS HiPS servers
+Client → Pollux Image Cache → Redis → HiPS2FITS / SIMBAD servers
 
 - Cache lookup is performed before any remote request
-- On cache miss, the image is fetched and stored in Redis
+- On cache miss, the response is fetched and stored in Redis
 
 ---
 
@@ -89,7 +136,7 @@ Edit your Redis configuration file (redis.conf) or apply dynamically:
 
 This ensures:
 
-- No expiration is required at application level
+- Cached responses expire after one year
 - Cache remains bounded in memory
 
 ---

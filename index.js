@@ -42,6 +42,13 @@ const HIPS2FITS_BASE_URLS = [
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
+const SIMBAD_BASE_URLS = [
+    'https://simbad.cds.unistra.fr/simbad/sim-id',
+    'https://simbad.cfa.harvard.edu/simbad/sim-id',
+];
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
 const redis = createClient({url: REDIS_URL}).withTypeMapping({
     [RESP_TYPES.BLOB_STRING]: Buffer,
 });
@@ -55,7 +62,7 @@ await redis.connect();
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-function buildCacheKey(query)
+function buildHips2fitsCacheKey(query)
 {
     const normalized = [
         String(query.ra),
@@ -75,7 +82,24 @@ function buildCacheKey(query)
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-function buildRemoteUrl(baseUrl, query)
+function buildSimbadCacheKey(query)
+{
+    const normalized = [
+        String(query.ident),
+        String(query.format),
+    ].join('|');
+
+    const hash = crypto.createHash('sha256')
+                       .update(normalized)
+                       .digest('hex')
+    ;
+
+    return `simbad:buffer:${hash}`;
+}
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+function buildHips2fitsRemoteUrl(baseUrl, query)
 {
     const url = new URL(baseUrl);
 
@@ -94,7 +118,19 @@ function buildRemoteUrl(baseUrl, query)
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-async function fetchRemoteImage(query)
+function buildSimbadRemoteUrl(baseUrl, query)
+{
+    const url = new URL(baseUrl);
+
+    url.searchParams.set('Ident', String(query.ident));
+    url.searchParams.set('output.format', String(query.format));
+
+    return url.toString();
+}
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+async function fetchRemoteHips2fits(query)
 {
     /*----------------------------------------------------------------------------------------------------------------*/
 
@@ -108,12 +144,56 @@ async function fetchRemoteImage(query)
 
         try
         {
-            const response = await fetch(buildRemoteUrl(baseUrl, query));
+            const response = await fetch(buildHips2fitsRemoteUrl(baseUrl, query), {
+                signal: AbortSignal.timeout(15000),
+            });
 
             if(response.ok)
             {
                 return response;
             }
+
+            await response.body?.cancel();
+
+            console.error(`Remote server error for ${baseUrl}: ${response.status}`);
+        }
+        catch(error)
+        {
+            console.error(`Fetch failed for ${baseUrl}: ${/*--*/ error /*--*/}`);
+        }
+    }
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    return null;
+}
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+async function fetchRemoteSimbad(query)
+{
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    const firstIndex = Math.floor(Math.random() * SIMBAD_BASE_URLS.length);
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    for(let i = 0; i < SIMBAD_BASE_URLS.length; i++)
+    {
+        const baseUrl = SIMBAD_BASE_URLS[(firstIndex + i) % SIMBAD_BASE_URLS.length];
+
+        try
+        {
+            const response = await fetch(buildSimbadRemoteUrl(baseUrl, query), {
+                signal: AbortSignal.timeout(15000),
+            });
+
+            if(response.ok)
+            {
+                return response;
+            }
+
+            await response.body?.cancel();
 
             console.error(`Remote server error for ${baseUrl}: ${response.status}`);
         }
@@ -180,7 +260,7 @@ app.get('/api/hips2fits', async (req, res) => {
 
         /*------------------------------------------------------------------------------------------------------------*/
 
-        const cacheKey = buildCacheKey(query);
+        const cacheKey = buildHips2fitsCacheKey(query);
 
         /*------------------------------------------------------------------------------------------------------------*/
 
@@ -198,7 +278,7 @@ app.get('/api/hips2fits', async (req, res) => {
 
         /*------------------------------------------------------------------------------------------------------------*/
 
-        const response = await fetchRemoteImage(query);
+        const response = await fetchRemoteHips2fits(query);
 
         if(response == null)
         {
@@ -220,6 +300,86 @@ app.get('/api/hips2fits', async (req, res) => {
         /*------------------------------------------------------------------------------------------------------------*/
 
         res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Content-Length', String(buffer.length));
+        res.setHeader('X-Cache', 'cds');
+        res.send(buffer);
+
+        /*------------------------------------------------------------------------------------------------------------*/
+    }
+    catch(error)
+    {
+        res.status(500).send(`Internal server error: ${error}`);
+
+        console.error('Internal server error', error);
+    }
+});
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+app.get('/api/simbad/sim-id', async (req, res) => {
+
+    try
+    {
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        const ident = req.query.Ident;
+
+        if(typeof ident !== 'string'
+           ||
+           ident.trim() === ''
+        ) {
+            res.status(400).send('Invalid query parameters');
+
+            return;
+        }
+
+        const query = {
+            ident: ident,
+            format: 'ASCII',
+        };
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        const cacheKey = buildSimbadCacheKey(query);
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        const cached = await redis.get(cacheKey);
+
+        if(cached != null)
+        {
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Content-Length', String(cached.length));
+            res.setHeader('X-Cache', 'cache');
+            res.send(cached);
+
+            return;
+        }
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        const response = await fetchRemoteSimbad(query);
+
+        if(response == null)
+        {
+            res.status(502).send('Remote server error');
+
+            return;
+        }
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        const arrayBuffer = await response.arrayBuffer();
+
+        const buffer = Buffer.from(arrayBuffer);
+
+        await redis.set(cacheKey, buffer, {
+            EX: 60 * 60 * 24 * 365,
+        });
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.setHeader('Content-Length', String(buffer.length));
         res.setHeader('X-Cache', 'cds');
         res.send(buffer);
